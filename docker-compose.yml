@@ -1,0 +1,61 @@
+x-app: &app
+  build: .
+  env_file:
+    - path: .env.example
+    - path: .env
+      required: false
+
+x-depends-on: &after-setup
+  migrate:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: inbox
+      POSTGRES_PASSWORD: fake-demo-password
+      POSTGRES_DB: inbox
+    healthcheck:
+      # Over TCP: during its first start, PostgreSQL answers on the socket before it is ready.
+      test: pg_isready -h 127.0.0.1 -U inbox
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    healthcheck:
+      test: redis-cli ping
+      interval: 2s
+      retries: 30
+
+  # Runs once and stops. The other services wait for it.
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on: *after-setup
+
+  worker:
+    <<: *app
+    command: celery -A app.worker:celery_app worker --loglevel INFO --concurrency 2
+    depends_on: *after-setup
+
+  beat:
+    <<: *app
+    # The user of the container cannot write to the code folder.
+    command: celery -A app.worker:celery_app beat --schedule /tmp/celerybeat-schedule
+    depends_on: *after-setup
+
+  receiver:
+    <<: *app
+    command: uvicorn demo.receiver:app --host 0.0.0.0 --port 8000
