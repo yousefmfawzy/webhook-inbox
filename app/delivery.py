@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import ColumnElement, and_, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, not_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
@@ -56,7 +56,7 @@ def claim_event(session: Session, event_id: str, now: datetime) -> Claim | None:
     # One conditional UPDATE: of two workers that try at the same time, only one gets the row.
     row = session.execute(
         update(Event)
-        .where(Event.event_id == event_id, _is_due(now))
+        .where(Event.event_id == event_id, _is_due(now), not_(_window_ended(now)))
         .values(
             delivery_state=DeliveryState.DELIVERING,
             lease_until=now + timedelta(seconds=settings.lease_seconds),
@@ -116,19 +116,18 @@ def backoff_seconds(attempt: int, jitter: Callable[[], float] = random.random) -
 
 def find_due_events(session: Session, now: datetime) -> list[str]:
     """Close events whose retry window ended and return the IDs of those to deliver now."""
-    # record_result closes most of them. This catches events whose worker died every time.
-    # An event that was never tried is kept, so a long worker outage does not discard it.
+    # record_result closes most of them. This catches events whose worker died every time, and
+    # events that were still waiting for a retry when the workers stopped.
     session.execute(
         update(Event)
-        .where(
-            _is_due(now),
-            Event.attempts > 0,
-            Event.received_at <= now - timedelta(seconds=settings.retry_window_seconds),
-        )
+        .where(_is_due(now), _window_ended(now))
         .values(
             delivery_state=DeliveryState.FAILED,
             lease_until=None,
-            last_error="Retry window ended without a recorded answer",
+            # Keep the last answer of the receiver, if there was one.
+            last_error=func.coalesce(
+                Event.last_error, "Retry window ended without a recorded answer"
+            ),
         )
     )
     return list(
@@ -145,3 +144,9 @@ def _is_due(now: datetime) -> ColumnElement[bool]:
     waiting = and_(Event.delivery_state == DeliveryState.PENDING, Event.next_attempt_at <= now)
     abandoned = and_(Event.delivery_state == DeliveryState.DELIVERING, Event.lease_until <= now)
     return or_(waiting, abandoned)
+
+
+def _window_ended(now: datetime) -> ColumnElement[bool]:
+    # An event that was never tried is not closed, so a long worker outage does not discard it.
+    window_start = now - timedelta(seconds=settings.retry_window_seconds)
+    return and_(Event.attempts > 0, Event.received_at <= window_start)

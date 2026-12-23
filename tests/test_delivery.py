@@ -136,6 +136,23 @@ def test_retries_stop_after_the_window(sessions: Sessions, clock: Clock) -> None
     assert due(sessions, START + 2 * WINDOW) == []
 
 
+def test_late_task_does_not_retry_after_the_window(sessions: Sessions, clock: Clock) -> None:
+    deliver("evt-1", sessions, Receiver(503).client, clock)
+    clock.now = START + WINDOW
+    receiver = Receiver(200)
+    deliver("evt-1", sessions, receiver.client, clock)  # this task waited in Redis for a day
+
+    assert receiver.keys == []
+
+
+def test_last_answer_is_kept_when_the_window_ends(sessions: Sessions, clock: Clock) -> None:
+    deliver("evt-1", sessions, Receiver(503).client, clock)
+
+    assert due(sessions, START + WINDOW) == []
+    event = load(sessions)
+    assert (event.delivery_state, event.last_error) == (DeliveryState.FAILED, "HTTP 503")
+
+
 def test_dead_worker_loses_its_lease(sessions: Sessions, clock: Clock) -> None:
     with sessions.begin() as session:
         claim_event(session, "evt-1", START)  # this worker dies here and records nothing
@@ -170,8 +187,14 @@ def test_worker_that_always_dies_does_not_retry_for_ever(sessions: Sessions) -> 
     assert load(sessions).delivery_state == DeliveryState.FAILED
 
 
-def test_event_that_was_never_tried_survives_a_long_outage(sessions: Sessions) -> None:
-    assert due(sessions, START + 2 * WINDOW) == ["evt-1"]
+def test_event_that_was_never_tried_survives_a_long_outage(
+    sessions: Sessions, clock: Clock
+) -> None:
+    clock.now = START + 2 * WINDOW
+    assert due(sessions, clock.now) == ["evt-1"]
+
+    deliver("evt-1", sessions, Receiver(200).client, clock)
+    assert load(sessions).delivery_state == DeliveryState.DELIVERED
 
 
 def test_lost_acknowledgement_sends_the_same_key_again(sessions: Sessions, clock: Clock) -> None:

@@ -68,7 +68,7 @@ shows how to make them.
 | "paid" arrives after "shipped" | The event is stored and delivered, the order stays "shipped" | `test_order_never_moves_back` |
 | Redis is down when an event arrives | 202, a later sweep finds the event | `test_redis_down_does_not_change_the_answer` |
 | The receiver is down | Retries with growing waits | `test_failure_is_tried_again_later`, `test_receiver_is_down_first_and_then_recovers` |
-| The receiver stays down for 24 hours | The event is marked `failed` | `test_retries_stop_after_the_window` |
+| The receiver stays down for 24 hours | The event is marked `failed` and keeps the last error | `test_retries_stop_after_the_window`, `test_last_answer_is_kept_when_the_window_ends` |
 | A worker dies during a delivery | Its lease ends after 60 seconds and another worker takes the event | `test_dead_worker_loses_its_lease` |
 | A slow worker comes back after losing its lease | Its result is ignored | `test_late_worker_cannot_overwrite_the_new_owner` |
 | The receiver got the event but its answer was lost | The event is sent again with the same key | `test_lost_acknowledgement_sends_the_same_key_again` |
